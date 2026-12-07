@@ -1,0 +1,21 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {Store} from '../src/store.ts';import {score,qualifies,normalizeEmail,csvCell} from '../src/domain.ts';
+const all={need:true,decisionMaker:true,technicalFit:true,budget:true,verifiedContact:true,remoteEligible:true};
+const lead={company:'Example Studio',name:'Sample Buyer',email:'buyer@example.com',source:'https://example.com/brief',evidence:'Synthetic project brief',offer:'Website build',signals:all,budget:1500};
+const t='2026-12-07T12:00:00.000Z';
+function use(fn:(s:Store)=>void){const s=new Store(':memory:');try{fn(s);}finally{s.close();}}
+test('weighted qualification and hard gates',()=>{assert.equal(score(all),100);assert.equal(score({...all,budget:false}),85);assert.equal(qualifies({...all,remoteEligible:false}),false);assert.equal(qualifies({...all,budget:false}),true);});
+test('contact normalization',()=>assert.equal(normalizeEmail(' BUYER@EXAMPLE.COM '),'buyer@example.com'));
+test('invalid URL rejected',()=>use(s=>assert.throws(()=>s.add({...lead,source:'javascript:alert(1)'}),/Source/)));
+test('invalid budget rejected',()=>use(s=>assert.throws(()=>s.add({...lead,budget:-1}),/Budget/)));
+test('duplicate emails normalized',()=>use(s=>{s.add(lead,t);assert.throws(()=>s.add({...lead,email:' BUYER@EXAMPLE.COM '}),/Duplicate/);assert.equal(s.list().length,1);}));
+test('hard gate starts as research',()=>use(s=>{const l=s.add({...lead,signals:{...all,remoteEligible:false}},t);assert.equal(l.stage,'research');assert.throws(()=>s.transition(l.id,'qualified','',t),/qualification/);}));
+test('qualified lead starts in qualified stage',()=>use(s=>assert.equal(s.add(lead,t).stage,'qualified')));
+test('cannot skip straight to won',()=>use(s=>assert.throws(()=>s.transition(s.add(lead,t).id,'won','',t),/transition/)));
+test('four-day follow-up and cooldown',()=>use(s=>{const id=s.add(lead,t).id;const c=s.transition(id,'contacted','first email',t);assert.equal(c.nextFollowup,'2026-12-11T12:00:00.000Z');assert.equal(s.due('2026-12-10T12:00:00.000Z').length,0);assert.equal(s.due(c.nextFollowup!).length,1);assert.throws(()=>s.transition(id,'contacted','',t),/not due/);}));
+test('three-attempt maximum',()=>use(s=>{const id=s.add(lead,t).id;s.transition(id,'contacted','',t);s.transition(id,'contacted','','2026-12-11T12:00:00.000Z');const last=s.transition(id,'contacted','','2026-12-18T12:00:00.000Z');assert.equal(last.contactCount,3);assert.equal(last.nextFollowup,null);assert.throws(()=>s.transition(id,'contacted','','2026-12-25T12:00:00.000Z'),/Three/);}));
+test('reply cancels due date',()=>use(s=>{const id=s.add(lead,t).id;s.transition(id,'contacted','',t);assert.equal(s.transition(id,'replied','',t).nextFollowup,null);assert.equal(s.due('2027-01-01T00:00:00.000Z').length,0);}));
+test('suppression closes and blocks existing contact',()=>use(s=>{const id=s.add(lead,t).id;s.transition(id,'contacted','',t);s.suppress(lead.email,'Opted out',t);assert.equal(s.get(id).stage,'closed');assert.equal(s.due('2027-01-01T00:00:00.000Z').length,0);assert.throws(()=>s.add(lead,t),/suppressed/);}));
+test('preemptive suppression',()=>use(s=>{s.suppress(lead.email,'Blocked',t);assert.throws(()=>s.add(lead,t),/suppressed/);}));
+test('proposal and won statistics',()=>use(s=>{const id=s.add(lead,t).id;for(const stage of ['contacted','replied','proposal','won'] as const)s.transition(id,stage,'',t);assert.equal(s.stats(t).won,1);assert.equal(s.stats(t).knownWonBudget,1500);assert.equal(s.events(id).length,5);}));
+test('CSV injection mitigation',()=>{assert.equal(csvCell('=1+1'),'"\'=1+1"');assert.equal(csvCell('a,"b"'),'"a,""b"""');});
+test('CSV contains lead data',()=>use(s=>{s.add(lead,t);assert.match(s.csv(),/buyer@example.com/);assert.match(s.csv(),/qualified/);}));

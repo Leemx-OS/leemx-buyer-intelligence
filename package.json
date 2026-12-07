@@ -1,0 +1,9 @@
+{
+  "name": "leemx-buyer-intelligence",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-first buyer qualification and follow-up workspace",
+  "engines": {"node": ">=22.13.0"},
+  "scripts": {"start": "node --experimental-strip-types src/server.ts", "test": "node --experimental-strip-types --test tests/*.test.ts"}
+}
